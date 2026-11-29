@@ -15,7 +15,7 @@ export const registerBody = z.object({
   phone: z.string().trim().min(9, 'Enter a valid phone number'),
   sponsorChildId: z.string().trim().nullish(),
   password,
-  requestedRole: z.string().optional(),
+  requestedRole: z.enum(['sponsor', 'field_officer', 'program_manager']).default('sponsor'),
 });
 
 export const loginBody = z.object({

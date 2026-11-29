@@ -24,33 +24,35 @@ async function startSession(req, user) {
 }
 
 const normalizeRole = (r) => (r || '').toLowerCase().replace(/[\s-]+/g, '_');
-
 export async function register(req, res) {
   const b = req.valid.body;
-  const role = normalizeRole(b.requestedRole || 'sponsor');
-  if (role !== 'sponsor') {
-    throw forbidden('Staff accounts are created by an administrator. Only sponsors can self-register.');
-  }
+  const role = b.requestedRole;               // 'sponsor' | 'field_officer' | 'program_manager'
+  const needsApproval = role !== 'sponsor';
+
   const existing = await db('users').where({ email: b.email }).first();
-  const generic = { success: true, message: 'Account created. Please check your email to verify your account.' };
-  if (existing) return res.status(201).json(generic); // do not reveal registered emails
+  if (existing) throw new AppError(409, 'A user with this email already exists. Please sign in instead.');
 
-  const [user] = await db('users')
-    .insert({
-      full_name: b.fullName,
-      email: b.email,
-      phone: b.phone,
-      role: 'sponsor',
-      status: 'pending',
-      password_hash: await argon2.hash(b.password),
-    })
-    .returning('*');
+  let user;
+  try {
+    [user] = await db('users')
+      .insert({
+        full_name: b.fullName,
+        email: b.email,
+        phone: b.phone,
+        role,                                  // saved with the account
+        status: 'pending',
+        password_hash: await argon2.hash(b.password),
+      })
+      .returning('*');
+  } catch (e) {
+    // two requests at the same moment can both pass the check above; the unique index catches it
+    if (e.code === '23505') throw new AppError(409, 'A user with this email already exists. Please sign in instead.');
+    throw e;
+  }
 
-  if (b.sponsorChildId) {
+  if (b.sponsorChildId && role === 'sponsor') {
     const child = await db('children').whereRaw('lower(code) = ?', [b.sponsorChildId.toLowerCase()]).first();
-    if (child) {
-      await db('sponsorships').insert({ sponsor_id: user.id, child_id: child.id, status: 'pending' });
-    }
+    if (child) await db('sponsorships').insert({ sponsor_id: user.id, child_id: child.id, status: 'pending' });
   }
 
   const token = await createToken(user.id, 'verify_email', 60 * 24);
@@ -60,14 +62,32 @@ export async function register(req, res) {
     text: `Hello ${user.full_name},\n\nVerify your email: ${env.clientUrl}/verify-email?token=${token}\n\nThis link expires in 24 hours.`,
   });
   await audit({ ...req, user }, 'REGISTER', 'user', user.id);
-  res.status(201).json(generic);
-}
 
+  res.status(201).json({
+    success: true,
+    message: needsApproval
+      ? 'Account created. Verify your email, then wait for an administrator to approve your access.'
+      : 'Account created. Please check your email to verify your account.',
+  });
+}
 export async function verifyEmail(req, res) {
   const userId = await consumeToken(req.valid.body.token, 'verify_email');
   if (!userId) throw badRequest('This verification link is invalid or has expired');
-  await db('users').where({ id: userId }).update({ email_verified_at: new Date(), status: 'active' });
-  res.json({ success: true, message: 'Email verified. You can now sign in.' });
+
+  const user = await db('users').where({ id: userId }).first();
+  const isSponsor = user.role === 'sponsor';
+
+  await db('users').where({ id: userId }).update({
+    email_verified_at: new Date(),
+    status: isSponsor ? 'active' : 'pending',   // staff wait for the admin
+  });
+
+  res.json({
+    success: true,
+    message: isSponsor
+      ? 'Email verified. You can now sign in.'
+      : 'Email verified. An administrator must approve your account before you can sign in.',
+  });
 }
 
 export async function login(req, res) {
@@ -94,12 +114,17 @@ export async function login(req, res) {
     throw unauthorized('Invalid email or password.');
   }
   if (!user.email_verified_at) throw forbidden('Please verify your email before signing in.');
-  if (user.status !== 'active') throw forbidden('This account is not active. Contact your administrator.');
-  if (requestedRole && requestedRole !== user.role) {
+
+  if (user.status !== 'active') {
+    if (user.status === 'pending' && user.role !== 'sponsor') {
+      throw forbidden('Your account is waiting for administrator approval. You will be able to sign in once it is approved.');
+    }
+    throw forbidden('This account is not active. Contact your administrator.');
+  }
+   if (requestedRole && requestedRole !== user.role) {
     await log(false, user.id);
     throw unauthorized('Invalid email or password.'); // do not leak the real role
   }
-
   await log(true, user.id);
 
   if (user.mfa_enabled) {
@@ -179,18 +204,41 @@ export async function forgotPassword(req, res) {
 }
 
 export async function resetPassword(req, res) {
-  const userId = await consumeToken(req.valid.body.token, 'reset_password');
-  const inviteId = userId ? null : await consumeToken(req.valid.body.token, 'invite');
-  const id = userId || inviteId;
+  const { token, newPassword } = req.valid.body;
+
+  let id = await consumeToken(token, 'reset_password');
+  let isInvite = false;
+  if (!id) {
+    id = await consumeToken(token, 'invite');
+    isInvite = !!id;
+  }
   if (!id) throw badRequest('This link is invalid or has expired');
+
+  const target = await db('users').where({ id }).first();
+  if (!target) throw badRequest('This link is invalid or has expired');
+  if (target.status === 'inactive' && !isInvite) {
+    throw forbidden('This account is not active. Contact your administrator.');
+  }
+
+  // Only invites (admin-created) or already-active accounts become/stay active.
+  // A pending staff account stays pending until an admin approves it.
+  const keepStatus = isInvite ? 'active' : target.status;
+
   await db('users').where({ id }).update({
-    password_hash: await argon2.hash(req.valid.body.newPassword),
-    email_verified_at: db.fn.now(),
-    status: 'active',
+    password_hash: await argon2.hash(newPassword),
+    email_verified_at: target.email_verified_at ?? db.fn.now(),
+    status: keepStatus,
     failed_login_count: 0,
     locked_until: null,
   });
-  res.json({ success: true, message: 'Password updated. You can now sign in.' });
+
+  await audit({ ...req, user: target }, 'PASSWORD_RESET', 'user', id);
+  res.json({
+    success: true,
+    message: keepStatus === 'active'
+      ? 'Password updated. You can now sign in.'
+      : 'Password updated. Your account is still waiting for administrator approval.',
+  });
 }
 
 export async function changePassword(req, res) {

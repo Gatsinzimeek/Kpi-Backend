@@ -1,10 +1,21 @@
 import 'dotenv/config';
 
+const strip = (u) => (u || '').trim().replace(/\/+$/, '');
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
   port: Number(process.env.PORT) || 5000,
-  clientUrl: process.env.CLIENT_OFFLINE_URL || process.env.CLIENT_ONLINE_URL || 'http://localhost:5173',
+  clientUrl: strip(
+    process.env.NODE_ENV === 'production'
+      ? process.env.CLIENT_ONLINE_URL
+      : process.env.CLIENT_OFFLINE_URL
+  ) || 'http://localhost:5173',
+  allowedOrigins: [
+    process.env.CLIENT_OFFLINE_URL,
+    process.env.CLIENT_ONLINE_URL,
+    'http://localhost:5173',
+  ].filter(Boolean).map(strip),
   sessionSecret: process.env.SESSION_SECRET || 'dev-only-secret-change-me',
   sessionTimeoutMs: (Number(process.env.SESSION_TIMEOUT_MINUTES) || 30) * 60 * 1000,
   uploadDir: process.env.UPLOAD_DIR || 'uploads',

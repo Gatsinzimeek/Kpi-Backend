@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import auth from './modules/auth/auth.routes.js';
-// import users from './modules/users/users.routes.js';
+import users from './modules/users/users.routes.js';
 // import children from './modules/children/children.routes.js';
 // import kpi from './modules/kpi/kpi.routes.js';
 // import sponsorships from './modules/sponsorships/sponsorships.routes.js';
@@ -17,7 +17,7 @@ import auth from './modules/auth/auth.routes.js';
 
 const r = Router();
 r.use('/auth', auth);
-// r.use('/users', users);
+r.use('/users', users);
 // r.use('/children', children);
 // r.use('/kpi', kpi);
 // r.use('/sponsorships', sponsorships);
