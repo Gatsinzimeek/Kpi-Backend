@@ -1,10 +1,18 @@
 
 import 'dotenv/config';
 import path from 'node:path';
+import dns from 'node:dns';
+import net from 'node:net';
 
+// Neon connection compatibility
+dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily(false);
+
+// Select database based on DB_MODE
 const connection =
-  process.env.DATABASE_OFFLINE_URL ||
-  process.env.DATABASE_ONLINE_URL;
+  process.env.DB_MODE === 'online'
+    ? process.env.DATABASE_ONLINE_URL
+    : process.env.DATABASE_OFFLINE_URL;
 
 if (!connection) {
   throw new Error(
@@ -18,7 +26,6 @@ const config = {
 
     connection: {
       connectionString: connection,
-      searchPath: ['public'],
     },
 
     searchPath: ['public'],
@@ -26,6 +33,7 @@ const config = {
     pool: {
       min: 0,
       max: 10,
+      acquireTimeoutMillis: 30000,
     },
 
     migrations: {
