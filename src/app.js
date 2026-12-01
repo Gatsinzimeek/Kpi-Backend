@@ -42,13 +42,6 @@ app.use(
   }),
 );
 
-// CSRF defence for cookie auth: browsers always send Origin on cross-site writes
-// app.use((req, _res, next) => {
-//   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
-//   const origin = req.get('origin');
-//   if (origin && origin !== env.CLIENT_OFFLINE_URL && origin !== env.CLIENT_ONLINE_URL) throw forbidden('Origin not allowed');
-//   next();
-// });
 
 
 app.use((req, _res, next) => {
