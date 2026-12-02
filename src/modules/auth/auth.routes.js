@@ -15,6 +15,7 @@ r.post('/login', limiter(30), validate({ body: s.loginBody }), c.login);
 r.post('/mfa/verify', limiter(15), validate({ body: s.codeBody }), c.verifyMfaLogin);
 r.post('/forgot-password', limiter(10), validate({ body: s.emailBody }), c.forgotPassword);
 r.post('/reset-password', limiter(10), validate({ body: s.resetBody }), c.resetPassword);
+r.post('/reset-password/confirm', limiter(10), validate({ body: s.newPasswordBody }), c.confirmPasswordReset);
 
 r.use(requireAuth);
 r.get('/me', c.me);

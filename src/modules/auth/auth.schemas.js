@@ -29,3 +29,4 @@ export const emailBody = z.object({ email });
 export const tokenBody = z.object({ token: z.string().min(20) });
 export const resetBody = z.object({ token: z.string().min(20), newPassword: password });
 export const changeBody = z.object({ oldPassword: z.string().min(1), newPassword: password });
+export const newPasswordBody = z.object({ newPassword: password });

@@ -70,24 +70,62 @@ export async function register(req, res) {
       : 'Account created. Please check your email to verify your account.',
   });
 }
+// export async function verifyEmail(req, res) {
+//   const userId = await consumeToken(req.valid.body.token, 'verify_email');
+//   if (!userId) throw badRequest('This verification link is invalid or has expired');
+
+//   const user = await db('users').where({ id: userId }).first();
+//   const isSponsor = user.role === 'sponsor';
+
+//   await db('users').where({ id: userId }).update({
+//     email_verified_at: new Date(),
+//     status: isSponsor ? 'active' : 'pending',   // staff wait for the admin
+//   });
+
+//   res.json({
+//     success: true,
+//     message: isSponsor
+//       ? 'Email verified. You can now sign in.'
+//       : 'Email verified. An administrator must approve your account before you can sign in.',
+//   });
+// }
+
 export async function verifyEmail(req, res) {
-  const userId = await consumeToken(req.valid.body.token, 'verify_email');
-  if (!userId) throw badRequest('This verification link is invalid or has expired');
+  const { token } = req.valid.body;
 
-  const user = await db('users').where({ id: userId }).first();
-  const isSponsor = user.role === 'sponsor';
+  // 1) signup verification
+  const verifyId = await consumeToken(token, 'verify_email');
+  if (verifyId) {
+    const user = await db('users').where({ id: verifyId }).first();
+    if (!user) throw badRequest('This verification link is invalid or has expired');
+    const isSponsor = user.role === 'sponsor';
+    await db('users').where({ id: verifyId }).update({
+      email_verified_at: new Date(),
+      status: isSponsor ? 'active' : 'pending',
+    });
+    return res.json({
+      success: true,
+      purpose: 'signup',
+      message: isSponsor
+        ? 'Email verified. You can now sign in.'
+        : 'Email verified. An administrator must approve your account before you can sign in.',
+    });
+  }
 
-  await db('users').where({ id: userId }).update({
-    email_verified_at: new Date(),
-    status: isSponsor ? 'active' : 'pending',   // staff wait for the admin
-  });
+  // 2) forgot-password confirmation
+  const resetId = await consumeToken(token, 'reset_password');
+  if (resetId) {
+    const target = await db('users').where({ id: resetId }).first();
+    if (!target || target.status === 'inactive') {
+      throw forbidden('This account is not active. Contact your administrator.');
+    }
+    req.session.passwordResetUserId = target.id;
+    req.session.passwordResetAt = Date.now();
+    await save(req);
+    return res.json({ success: true, purpose: 'reset', message: 'Email confirmed. Now choose a new password.' });
+  }
 
-  res.json({
-    success: true,
-    message: isSponsor
-      ? 'Email verified. You can now sign in.'
-      : 'Email verified. An administrator must approve your account before you can sign in.',
-  });
+  throw badRequest('This verification link is invalid or has expired');
 }
 
 export async function login(req, res) {
@@ -189,6 +227,7 @@ export async function mfaEnable(req, res) {
   res.json({ success: true, message: 'Two-factor authentication enabled' });
 }
 
+
 // ---- Passwords ----
 export async function forgotPassword(req, res) {
   const user = await db('users').where({ email: req.valid.body.email }).first();
@@ -197,7 +236,7 @@ export async function forgotPassword(req, res) {
     await sendMail({
       to: user.email,
       subject: 'Reset your SponsorTrack password',
-      text: `Reset your password: ${env.clientUrl}/new-password?token=${token}\n\nThis link expires in 30 minutes. If you did not ask for it, ignore this email.`,
+      text: `Reset your password: ${env.clientUrl}/verify-email?token=${token}\n\nThis link expires in 30 minutes. If you did not ask for it, ignore this email.`,
     });
   }
   res.json({ success: true, message: 'If that email exists, a reset link has been sent.' });
@@ -248,4 +287,38 @@ export async function changePassword(req, res) {
   await db('users').where({ id: req.user.id }).update({ password_hash: await argon2.hash(newPassword) });
   await audit(req, 'PASSWORD_CHANGED', 'user', req.user.id);
   res.json({ success: true, message: 'Password changed' });
+}
+export async function confirmPasswordReset(req, res) {
+  const id = req.session.passwordResetUserId;
+  if (!id || Date.now() - (req.session.passwordResetAt || 0) > 15 * 60000) {
+    throw unauthorized('Your reset session expired. Please request a new reset link.');
+  }
+  const target = await db('users').where({ id }).first();
+  if (!target || target.status === 'inactive') throw forbidden('This account is not active. Contact your administrator.');
+
+  // a pending sponsor becomes active; pending staff stay pending until an admin approves
+  const status = target.status === 'pending' && target.role === 'sponsor' ? 'active' : target.status;
+
+  await db('users').where({ id }).update({
+    password_hash: await argon2.hash(req.valid.body.newPassword),
+    email_verified_at: target.email_verified_at ?? db.fn.now(),
+    status,
+    failed_login_count: 0,
+    locked_until: null,
+  });
+
+  // sign out every existing session of this user (connect-pg-simple 'session' table)
+  await db('session').whereRaw("sess->>'userId' = ?", [id]).del().catch(() => {});
+
+  delete req.session.passwordResetUserId;
+  delete req.session.passwordResetAt;
+  await save(req);
+
+  await audit({ ...req, user: target }, 'PASSWORD_RESET', 'user', id);
+  res.json({
+    success: true,
+    message: status === 'active'
+      ? 'Password updated. You can now sign in.'
+      : 'Password updated. Your account is still waiting for administrator approval.',
+  });
 }
