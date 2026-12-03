@@ -40,4 +40,5 @@ export const ROLE_HOME = {
   field_officer: '/f/dashboard',
   program_manager: '/p/dashboard',
   admin: '/a/dashboard',
+  child: '/c/dashboard',
 };
